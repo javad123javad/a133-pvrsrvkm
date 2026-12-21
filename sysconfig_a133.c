@@ -15,9 +15,10 @@
  *     reg = <0x01800000 0x80000>, <0x07001000 0x40>;
  *     reg-names = "gpu", "ppu";
  *     interrupts = <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>;
- *     clocks = <&ccu CLK_GPU>, <&ccu CLK_BUS_GPU>;
- *     clock-names = "core", "bus";
- *     resets = <&ccu RST_BUS_GPU>;
+ *     clocks = <&ccu CLK_GPU>, <&ccu CLK_BUS_GPU>, <&r_ccu CLK_R_APB1_PPU>;
+ *     clock-names = "core", "bus", "ppu";
+ *     resets = <&ccu RST_BUS_GPU>, <&r_ccu RST_R_APB1_PPU>;
+ *     reset-names = "gpu", "ppu";
  *     gpu-supply = <&reg_dcdc4>;
  *   };
  */
@@ -37,23 +38,31 @@
 #include "physheap.h"
 #include "pvr_debug.h"
 
-/* GPU power-domain PPU registers (A133 BSP) */
-#define PPU_GPU_PD_STAT		0x20
-#define PPU_POWER_CTRL		0x24
-#define PPU_IRQ_MASK		0x2c
-#define PPU_POWER_CTRL_MODE_MASK	0x3
-#define PPU_POWER_CTRL_MODE_SW		0x1
-#define PPU_GPU_PD_STAT_MASK		0x3
-#define PPU_GPU_PD_STAT_3D		0x0
-#define PPU_IRQ_MASK_REQ		BIT(0)
+/*
+ * GPU power-domain PPU registers. The power-up sequence is taken from the
+ * A133 BSP kernel's "allwinner,gpu-pd" genpd driver (vendor 4.9 kernel).
+ */
+#define PPU_RSTN		0x00
+#define PPU_CLK_GATE		0x04
+#define PPU_PWROFF_GATE		0x08
+#define PPU_PSW			0x0c
+#define PPU_STATE		0x20	/* 0: on ("3D"), 1: host, 2: all off */
+#define PPU_MODE		0x24	/* 1: software, 2: hardware */
+#define PPU_STATE_ACK		0x28
+#define PPU_IRQ_CTRL		0x2c
+#define PPU_STATE_MASK		0x3
+#define PPU_STATE_ON		0x0
+#define PPU_STATE_OFF		0x2
+#define PPU_MODE_SW		0x1
 
 struct a133_gpu {
 	struct device *dev;
 	void __iomem *ppu;
-	struct clk *pll, *core, *bus;
-	struct reset_control *rst;
+	struct clk *pll, *core, *bus, *ppu_clk;
+	struct reset_control *rst, *ppu_rst;
 	struct regulator *supply;
 	bool powered;
+	bool ppu_ready;	/* domain stays on once powered up */
 };
 
 static struct a133_gpu gsA133;
@@ -91,31 +100,67 @@ static void UMAPhysHeapDevPAddrToCpuPAddr(IMG_HANDLE hPrivData,
 		psCpuPAddr[i].uiAddr = psDevPAddr[i].uiAddr;
 }
 
-static void a133_ppu_power_on(struct a133_gpu *gpu)
+static void a133_ppu_psw(struct a133_gpu *gpu, u32 val, unsigned int us)
 {
-	u32 val;
+	writel(val, gpu->ppu + PPU_PSW);
+	udelay(us);
+}
 
-	if (!gpu->ppu)
-		return;
+static void a133_ppu_clear(struct a133_gpu *gpu, unsigned int reg, u32 bits)
+{
+	writel(readl(gpu->ppu + reg) & ~bits, gpu->ppu + reg);
+}
 
-	/* Mask the PPU request IRQ and take software control of the domain */
-	writel(readl(gpu->ppu + PPU_IRQ_MASK) & ~PPU_IRQ_MASK_REQ,
-	       gpu->ppu + PPU_IRQ_MASK);
-	val = readl(gpu->ppu + PPU_POWER_CTRL);
-	val = (val & ~PPU_POWER_CTRL_MODE_MASK) | PPU_POWER_CTRL_MODE_SW;
-	writel(val, gpu->ppu + PPU_POWER_CTRL);
+static int a133_ppu_power_on(struct a133_gpu *gpu)
+{
+	static const u32 psw_late[] = {
+		0x800000, 0x40000, 0x10000, 0x80000,
+		0x100000, 0x200000, 0x400000, 0x20000,
+	};
+	unsigned int i;
+	int err;
 
-	/* Request the "3D on" state */
-	val = readl(gpu->ppu + PPU_GPU_PD_STAT);
-	if ((val & PPU_GPU_PD_STAT_MASK) != PPU_GPU_PD_STAT_3D) {
-		writel((val & ~PPU_GPU_PD_STAT_MASK) | PPU_GPU_PD_STAT_3D,
-		       gpu->ppu + PPU_GPU_PD_STAT);
-		usleep_range(100, 200);
+	if (!gpu->ppu || gpu->ppu_ready)
+		return 0;
+
+	err = clk_prepare_enable(gpu->ppu_clk);
+	if (err)
+		return err;
+	err = reset_control_deassert(gpu->ppu_rst);
+	if (err) {
+		clk_disable_unprepare(gpu->ppu_clk);
+		return err;
 	}
 
-	dev_info(gpu->dev, "PPU: ctrl=%#x stat=%#x\n",
-		 readl(gpu->ppu + PPU_POWER_CTRL),
-		 readl(gpu->ppu + PPU_GPU_PD_STAT));
+	/* Software-controlled domain, as set up by the BSP at init */
+	writel(PPU_MODE_SW, gpu->ppu + PPU_MODE);
+	writel(1, gpu->ppu + PPU_IRQ_CTRL);
+
+	if ((readl(gpu->ppu + PPU_STATE) & PPU_STATE_MASK) != PPU_STATE_OFF)
+		goto out;
+
+	/* Turn the power switches on in stages to limit inrush current */
+	for (i = 0; i < 8; i++)
+		a133_ppu_psw(gpu, BIT(i), 1);
+	writel(1, gpu->ppu + PPU_CLK_GATE);
+	udelay(1);
+	a133_ppu_clear(gpu, PPU_PWROFF_GATE, BIT(0));
+	for (i = 0; i < ARRAY_SIZE(psw_late); i++)
+		a133_ppu_psw(gpu, psw_late[i], i < 2 ? 10 : 5);
+	a133_ppu_clear(gpu, PPU_PWROFF_GATE, BIT(1));
+	udelay(1);
+	writel(1, gpu->ppu + PPU_RSTN);
+	udelay(10);
+	writel(PPU_STATE_ON, gpu->ppu + PPU_STATE);
+	writel(1, gpu->ppu + PPU_STATE_ACK);
+	writel(1, gpu->ppu + PPU_IRQ_CTRL);
+
+out:
+	gpu->ppu_ready = true;
+	dev_info(gpu->dev, "PPU: state=%#x mode=%#x gates=%#x\n",
+		 readl(gpu->ppu + PPU_STATE), readl(gpu->ppu + PPU_MODE),
+		 readl(gpu->ppu + PPU_PWROFF_GATE));
+	return 0;
 }
 
 static int a133_gpu_power_on(struct a133_gpu *gpu)
@@ -131,7 +176,9 @@ static int a133_gpu_power_on(struct a133_gpu *gpu)
 			return err;
 	}
 
-	a133_ppu_power_on(gpu);
+	err = a133_ppu_power_on(gpu);
+	if (err)
+		goto err_supply;
 
 	err = reset_control_deassert(gpu->rst);
 	if (err)
@@ -232,9 +279,20 @@ static int a133_gpu_get_resources(struct platform_device *pdev,
 	gpu->bus = devm_clk_get(dev, "bus");
 	if (IS_ERR(gpu->bus))
 		return dev_err_probe(dev, PTR_ERR(gpu->bus), "bus clock\n");
-	gpu->rst = devm_reset_control_get_exclusive(dev, NULL);
+	gpu->rst = devm_reset_control_get_exclusive(dev, "gpu");
 	if (IS_ERR(gpu->rst))
 		return dev_err_probe(dev, PTR_ERR(gpu->rst), "reset\n");
+
+	if (gpu->ppu) {
+		gpu->ppu_clk = devm_clk_get(dev, "ppu");
+		if (IS_ERR(gpu->ppu_clk))
+			return dev_err_probe(dev, PTR_ERR(gpu->ppu_clk),
+					     "ppu clock\n");
+		gpu->ppu_rst = devm_reset_control_get_exclusive(dev, "ppu");
+		if (IS_ERR(gpu->ppu_rst))
+			return dev_err_probe(dev, PTR_ERR(gpu->ppu_rst),
+					     "ppu reset\n");
+	}
 
 	gpu->supply = devm_regulator_get_optional(dev, "gpu");
 	if (IS_ERR(gpu->supply)) {
