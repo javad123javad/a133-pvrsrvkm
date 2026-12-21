@@ -79,6 +79,41 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "kernel_compatibility.h"
 
 /*
+ * Since v5.11 dma-buf mappings go through struct iosys_map, and the per-page
+ * kmap interface is gone. Map the whole buffer instead; the kmap users are
+ * only the poison/zero-on-alloc/free debug paths.
+ */
+static void *pvr_dma_buf_vmap(struct dma_buf *psDmaBuf)
+{
+	struct iosys_map sMap;
+	int err = dma_buf_vmap_unlocked(psDmaBuf, &sMap);
+
+	if (err)
+		return ERR_PTR(err);
+	if (sMap.is_iomem)
+	{
+		struct iosys_map sUnmap = sMap;
+
+		dma_buf_vunmap_unlocked(psDmaBuf, &sUnmap);
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+	return sMap.vaddr;
+}
+
+static void pvr_dma_buf_vunmap(struct dma_buf *psDmaBuf, void *pvAddr)
+{
+	struct iosys_map sMap = IOSYS_MAP_INIT_VADDR(pvAddr);
+
+	dma_buf_vunmap_unlocked(psDmaBuf, &sMap);
+}
+
+#define dma_buf_vmap(b)			pvr_dma_buf_vmap(b)
+#define dma_buf_vunmap(b, a)		pvr_dma_buf_vunmap(b, a)
+#define dma_buf_kmap(b, i)		({ void *__p = pvr_dma_buf_vmap(b); \
+					   IS_ERR(__p) ? __p : (char *)__p + (i) * PAGE_SIZE; })
+#define dma_buf_kunmap(b, i, a)		pvr_dma_buf_vunmap(b, (char *)(a) - (i) * PAGE_SIZE)
+
+/*
  * dma_buf_ops
  *
  * These are all returning errors if used.
@@ -131,7 +166,9 @@ static const struct dma_buf_ops sPVRDmaBufOps =
 	.map_dma_buf   = PVRDmaBufOpsMap,
 	.unmap_dma_buf = PVRDmaBufOpsUnmap,
 	.release       = PVRDmaBufOpsRelease,
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
+	/* the per-page kmap op was removed in v5.6 */
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0))
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0))
 	.map_atomic    = PVRDmaBufOpsKMap,
 #endif

@@ -11,4 +11,5 @@
 #endif
 #define del_timer_sync(t) timer_delete_sync(t)
 #define del_timer(t) timer_delete(t)
+#define dma_fence_enable_sw_signaling(f) dma_fence_enable_signaling(f)
 #endif
