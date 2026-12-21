@@ -126,7 +126,7 @@ pvrsrvkm-y += \
  system/vz_vmm_pvz.o \
  system/vz_vmm_vm.o \
  interrupt_support.o \
- \
+ sysconfig_a133.o
 pvrsrvkm-$(CONFIG_DRM_POWERVR_ROGUE_DEBUG) += \
  client_ri_direct_bridge.o \
  server_ri_bridge.o \

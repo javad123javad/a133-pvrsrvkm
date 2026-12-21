@@ -47,24 +47,11 @@
 #if !defined(__SYSCCONFIG_H__)
 #define __SYSCCONFIG_H__
 
-/* pedro */
-#define CONFIG_MACH_MT8167  1
-#define MTK_CONFIG_OF
-
 #define RGX_HW_SYSTEM_NAME "RGX HW"
 
-#if defined(CONFIG_MACH_MT8173)
-#define RGX_HW_CORE_CLOCK_SPEED			(455000000)
-#define SYS_RGX_ACTIVE_POWER_LATENCY_MS (30)
-#elif defined(CONFIG_MACH_MT8167)
-/* pedro #define RGX_HW_CORE_CLOCK_SPEED			(500000000) */
-#define RGX_HW_CORE_CLOCK_SPEED			(598000000)
-#define SYS_RGX_ACTIVE_POWER_LATENCY_MS (50)
-#elif defined(CONFIG_MACH_MT6739)
-#define RGX_HW_CORE_CLOCK_SPEED			(481000000)
-#define SYS_RGX_ACTIVE_POWER_LATENCY_MS (3)
-#else
-#endif
+/* Vendor DT: pll_rate = 504000 kHz; the core clock is read back at runtime */
+#define RGX_A133_DEFAULT_CLOCK_SPEED	(504000000)
+#define SYS_RGX_ACTIVE_POWER_LATENCY_MS	(100)
 
 static IMG_UINT32 gauiBIFTilingHeapXStrides[RGXFWIF_NUM_BIF_TILING_CONFIGS] = {
 	0, /* BIF tiling heap 1 x-stride */
@@ -72,28 +59,6 @@ static IMG_UINT32 gauiBIFTilingHeapXStrides[RGXFWIF_NUM_BIF_TILING_CONFIGS] = {
 	2, /* BIF tiling heap 3 x-stride */
 	3  /* BIF tiling heap 4 x-stride */
 };
-
-#if defined(MTK_CONFIG_OF) && defined(CONFIG_OF)
-int MTKSysGetIRQ(void);
-#else
-
-/* if *CONFIG_OF is not set, please makesure the following address and IRQ number are right */
-/* #error RGX_GPU_please_fill_the_following_defines */
-#define SYS_MTK_RGX_REGS_SYS_PHYS_BASE      0x13000000
-#define SYS_MTK_RGX_REGS_SIZE               0x80000
-
-#if defined(CONFIG_MACH_MT8173)
-#define SYS_MTK_RGX_IRQ                     0x102
-#elif defined(CONFIG_MACH_MT8167)
-#define SYS_MTK_RGX_IRQ                     0xDB
-#elif defined(CONFIG_MACH_MT6739)
-#define SYS_MTK_RGX_IRQ                     0x150
-#else
-#endif
-
-#endif
-
-
 
 /*****************************************************************************
  * system specific data structures

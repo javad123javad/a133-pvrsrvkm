@@ -1480,51 +1480,14 @@ static INLINE PVRSRV_ERROR CacheOpValidateVAOffset(PMR *psPMR,
 	}
 	else
 	{
-		pgd_t *pgd;
-		p4d_t *p4d;
-		pud_t *pud;
-		pmd_t *pmd;
-		pte_t *ptep;
-		mm = current->active_mm;
-
 		/*
-			For KM requests perform additional VA validation, so we walk the
-			kernel page-table structures to be sure VA is safe to use.
-		*/
-		pgd = pgd_offset(mm, (uintptr_t)pvAddr);
-		if (pgd_none(*pgd) || unlikely(pgd_bad(*pgd)))
-		{
-			eError = PVRSRV_ERROR_INVALID_CPU_ADDR;
-			pvAddr = NULL;
-			goto e0;
-		}
-
-		p4d = p4d_offset(pgd, (uintptr_t)pvAddr);
-		if (p4d_none(*p4d) || unlikely(p4d_bad(*p4d)))
-		{
-			eError = PVRSRV_ERROR_INVALID_CPU_ADDR;
-			pvAddr = NULL;
-			goto e0;
-		}
-
-		pud = pud_offset(p4d, (uintptr_t)pvAddr);
-		if (pud_none(*pud) || unlikely(pud_bad(*pud)))
-		{
-			eError = PVRSRV_ERROR_INVALID_CPU_ADDR;
-			pvAddr = NULL;
-			goto e0;
-		}
-
-		pmd = pmd_offset(pud, (uintptr_t)pvAddr);
-		if (pmd_none(*pmd) || unlikely(pmd_bad(*pmd)))
-		{
-			eError = PVRSRV_ERROR_INVALID_CPU_ADDR;
-			pvAddr = NULL;
-			goto e0;
-		}
-
-		ptep = pte_offset_map(pmd, (uintptr_t)pvAddr);
-		if (!ptep || !pte_present(*ptep))
+		 * For KM requests make sure the VA is mapped. The open-coded page
+		 * table walk used here before needs __pte_offset_map, which is
+		 * not exported to modules.
+		 */
+		if (!virt_addr_valid(pvAddr) &&
+		    !(is_vmalloc_addr((const void *)pvAddr) &&
+		      vmalloc_to_page((const void *)pvAddr)))
 		{
 			eError = PVRSRV_ERROR_INVALID_CPU_ADDR;
 			pvAddr = NULL;

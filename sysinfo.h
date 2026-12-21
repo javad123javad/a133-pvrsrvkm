@@ -61,17 +61,9 @@
 
 #define SYS_PHYS_HEAP_COUNT		1
 
-#define CONFIG_MACH_MT8167
-#define MTK_CONFIG_OF
-
-#if defined(CONFIG_MACH_MT8173)
-#define SYS_RGX_OF_COMPATIBLE	"mediatek,mt8173-han"
-#elif defined(CONFIG_MACH_MT8167)
-#define SYS_RGX_OF_COMPATIBLE	"mediatek,mt8167-clark"
-#elif defined(CONFIG_MACH_MT6739)
-#define SYS_RGX_OF_COMPATIBLE	"mediatek,AUCKLAND"
-#else
-#endif
+/* Allwinner A133 (sun50iw10) with PowerVR GE8300 (BVNC 22.102.54.38) */
+#define SYS_RGX_DEV_NAME	"rgxsunxi"
+#define SYS_RGX_OF_COMPATIBLE	"allwinner,sun50i-a100-gpu"
 
 #if defined(__linux__)
 /*
