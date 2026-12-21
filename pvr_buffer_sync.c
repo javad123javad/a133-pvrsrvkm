@@ -44,7 +44,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */ /**************************************************************************/
 
 #include <linux/dma-buf.h>
-#include <linux/reservation.h>
+#include <linux/dma-resv.h>
 
 #include "services_kernel_client.h"
 #include "pvr_buffer_sync.h"
@@ -80,7 +80,7 @@ struct pvr_buffer_sync_append_data {
 };
 
 
-static struct reservation_object *
+static struct dma_resv *
 pmr_reservation_object_get(struct _PMR_ *pmr)
 {
 	struct dma_buf *dmabuf;
@@ -97,7 +97,7 @@ pvr_buffer_sync_pmrs_lock(struct pvr_buffer_sync_context *ctx,
 			  u32 nr_pmrs,
 			  struct _PMR_ **pmrs)
 {
-	struct reservation_object *resv, *cresv = NULL, *lresv = NULL;
+	struct dma_resv *resv, *cresv = NULL, *lresv = NULL;
 	int i, err;
 	struct ww_acquire_ctx *acquire_ctx = &ctx->acquire_ctx;
 
@@ -166,7 +166,7 @@ pvr_buffer_sync_pmrs_unlock(struct pvr_buffer_sync_context *ctx,
 			    u32 nr_pmrs,
 			    struct _PMR_ **pmrs)
 {
-	struct reservation_object *resv;
+	struct dma_resv *resv;
 	int i;
 	struct ww_acquire_ctx *acquire_ctx = &ctx->acquire_ctx;
 
@@ -188,8 +188,8 @@ static u32
 pvr_buffer_sync_pmrs_fence_count(u32 nr_pmrs, struct _PMR_ **pmrs,
 				 u32 *pmr_flags)
 {
-	struct reservation_object *resv;
-	struct reservation_object_list *resv_list;
+	struct dma_resv *resv;
+	struct dma_resv_iter cursor;
 	struct dma_fence *fence;
 	u32 fence_count = 0;
 	bool exclusive;
@@ -202,15 +202,13 @@ pvr_buffer_sync_pmrs_fence_count(u32 nr_pmrs, struct _PMR_ **pmrs,
 		if (WARN_ON_ONCE(!resv))
 			continue;
 
-		resv_list = reservation_object_get_list(resv);
-		fence = reservation_object_get_excl(resv);
-
-		if (fence &&
-		    (!exclusive || !resv_list || !resv_list->shared_count))
+		/*
+		 * A writer waits for all readers and writers, a reader only
+		 * for writers (v5.19+ dma_resv usage model).
+		 */
+		dma_resv_for_each_fence(&cursor, resv,
+					dma_resv_usage_rw(exclusive), fence)
 			fence_count++;
-
-		if (exclusive && resv_list)
-			fence_count += resv_list->shared_count;
 	}
 
 	return fence_count;
@@ -224,12 +222,12 @@ pvr_buffer_sync_check_fences_create(struct pvr_fence_context *fence_ctx,
 				    u32 *pmr_flags)
 {
 	struct pvr_buffer_sync_check_data *data;
-	struct reservation_object *resv;
-	struct reservation_object_list *resv_list;
+	struct dma_resv *resv;
+	struct dma_resv_iter cursor;
 	struct dma_fence *fence;
 	u32 fence_count;
 	bool exclusive;
-	int i, j;
+	int i;
 	int err;
 
 	data = kzalloc(sizeof(*data), GFP_KERNEL);
@@ -251,51 +249,26 @@ pvr_buffer_sync_check_fences_create(struct pvr_fence_context *fence_ctx,
 			continue;
 
 		exclusive = !!(pmr_flags[i] & PVR_BUFFER_FLAG_WRITE);
-		if (!exclusive) {
-			err = reservation_object_reserve_shared(resv
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
-								, 1
-#endif
-				);
-			if (err)
-				goto err_destroy_fences;
-		}
 
-		resv_list = reservation_object_get_list(resv);
-		fence = reservation_object_get_excl(resv);
+		/* Room for the update fence added on kick (read or write) */
+		err = dma_resv_reserve_fences(resv, 1);
+		if (err)
+			goto err_destroy_fences;
 
-		if (fence &&
-		    (!exclusive || !resv_list || !resv_list->shared_count)) {
+		dma_resv_for_each_fence(&cursor, resv,
+					dma_resv_usage_rw(exclusive), fence) {
+			if (WARN_ON_ONCE(data->nr_fences >= fence_count))
+				break;
 			data->fences[data->nr_fences++] =
 				pvr_fence_create_from_fence(fence_ctx,
 							    sync_checkpoint_ctx,
 							    fence,
 							    PVRSRV_NO_FENCE,
-							    "exclusive check fence");
+							    "check fence");
 			if (!data->fences[data->nr_fences - 1]) {
 				data->nr_fences--;
-				PVR_FENCE_TRACE(fence,
-						"waiting on exclusive fence\n");
+				PVR_FENCE_TRACE(fence, "waiting on fence\n");
 				WARN_ON(dma_fence_wait(fence, true) <= 0);
-			}
-		}
-
-		if (exclusive && resv_list) {
-			for (j = 0; j < resv_list->shared_count; j++) {
-				fence = rcu_dereference_protected(resv_list->shared[j],
-								  reservation_object_held(resv));
-				data->fences[data->nr_fences++] =
-					pvr_fence_create_from_fence(fence_ctx,
-								    sync_checkpoint_ctx,
-								    fence,
-								    PVRSRV_NO_FENCE,
-								    "check fence");
-				if (!data->fences[data->nr_fences - 1]) {
-					data->nr_fences--;
-					PVR_FENCE_TRACE(fence,
-							"waiting on non-exclusive fence\n");
-					WARN_ON(dma_fence_wait(fence, true) <= 0);
-				}
 			}
 		}
 	}
@@ -523,7 +496,7 @@ err_free_data:
 void
 pvr_buffer_sync_kick_succeeded(struct pvr_buffer_sync_append_data *data)
 {
-	struct reservation_object *resv;
+	struct dma_resv *resv;
 	int i;
 
 	dma_fence_enable_sw_signaling(&data->update_fence->base);
@@ -537,14 +510,14 @@ pvr_buffer_sync_kick_succeeded(struct pvr_buffer_sync_append_data *data)
 			PVR_FENCE_TRACE(&data->update_fence->base,
 					"added exclusive fence (%s) to resv %p\n",
 					data->update_fence->name, resv);
-			reservation_object_add_excl_fence(resv,
-							  &data->update_fence->base);
+			dma_resv_add_fence(resv, &data->update_fence->base,
+					   DMA_RESV_USAGE_WRITE);
 		} else if (data->pmr_flags[i] & PVR_BUFFER_FLAG_READ) {
 			PVR_FENCE_TRACE(&data->update_fence->base,
 					"added non-exclusive fence (%s) to resv %p\n",
 					data->update_fence->name, resv);
-			reservation_object_add_shared_fence(resv,
-								&data->update_fence->base);
+			dma_resv_add_fence(resv, &data->update_fence->base,
+					   DMA_RESV_USAGE_READ);
 		}
 	}
 
