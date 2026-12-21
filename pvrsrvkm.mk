@@ -26,7 +26,7 @@ pvrsrvkm-y += \
  server_sync_bridge.o \
  client_synctracking_direct_bridge.o \
  server_synctracking_bridge.o \
- pvr_buffer_sync.o \
+ \
  pvr_counting_timeline.o \
  pvr_drm.o \
  pvr_fence.o \

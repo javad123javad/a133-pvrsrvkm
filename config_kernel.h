@@ -125,7 +125,8 @@
 #define RGX_FW_HEAP_SHIFT 25
 #define RGX_INITIAL_SLR_HOLDOFF_PERIOD_MS 0
 #define SOC_TIMER_FREQ 20
-#define SUPPORT_BUFFER_SYNC 1
+/* Off: the A133 vendor firmware (build options 0x80002010) was built without it */
+/* #define SUPPORT_BUFFER_SYNC 1 */
 #define SUPPORT_DBGDRV_EVENT_OBJECTS
 #define SUPPORT_LINUX_X86_PAT
 #define SUPPORT_LINUX_X86_WRITECOMBINE

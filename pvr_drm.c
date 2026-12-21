@@ -250,6 +250,8 @@ static long pvr_compat_ioctl(struct file *file, unsigned int cmd,
 
 static const struct file_operations pvr_drm_fops = {
 	.owner			= THIS_MODULE,
+	/* required by drm_open_helper() since v6.12 */
+	.fop_flags		= FOP_UNSIGNED_OFFSET,
 	.open			= drm_open,
 	.release		= drm_release,
 	/*
