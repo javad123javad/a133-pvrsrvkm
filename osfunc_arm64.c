@@ -44,12 +44,43 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <linux/cpumask.h>
 #include <linux/dma-mapping.h>
 #include <asm/cacheflush.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
 
 #include "pvrsrv_error.h"
 #include "img_types.h"
 #include "img_defs.h"
 #include "osfunc.h"
 #include "pvr_debug.h"
+#include "sysinfo.h"
+
+/*
+ * Cache maintenance goes through the DMA API, which needs a device. Early
+ * allocations (e.g. transport-layer streams created at module init) use the
+ * host device node, which has none; fall back to the GPU's DT platform
+ * device, which exists before the driver probes.
+ */
+static struct device *pvr_cache_dev(PVRSRV_DEVICE_NODE *psDevNode)
+{
+	static struct device *psFallback;
+	struct device_node *np;
+	struct platform_device *pdev;
+
+	if (psDevNode && psDevNode->psDevConfig &&
+	    psDevNode->psDevConfig->pvOSDevice)
+		return psDevNode->psDevConfig->pvOSDevice;
+
+	if (!psFallback) {
+		np = of_find_compatible_node(NULL, NULL, SYS_RGX_OF_COMPATIBLE);
+		pdev = np ? of_find_device_by_node(np) : NULL;
+		of_node_put(np);
+		if (pdev)
+			psFallback = &pdev->dev;	/* reference kept for module lifetime */
+	}
+	WARN_ON_ONCE(!psFallback);
+	return psFallback;
+}
 
 #if defined(CONFIG_OUTER_CACHE)
   /* If you encounter a 64-bit ARM system with an outer cache, you'll need
@@ -187,7 +218,9 @@ void OSCPUCacheFlushRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
 	PVR_UNREFERENCED_PARAMETER(pvVirtStart);
 	PVR_UNREFERENCED_PARAMETER(pvVirtEnd);
 
-	dev = psDevNode->psDevConfig->pvOSDevice;
+	dev = pvr_cache_dev(psDevNode);
+	if (!dev)
+		return;
 
 	dma_sync_single_for_device(dev, sCPUPhysStart.uiAddr, sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr, DMA_TO_DEVICE);
 	dma_sync_single_for_cpu(dev, sCPUPhysStart.uiAddr, sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr, DMA_FROM_DEVICE);
@@ -204,7 +237,9 @@ void OSCPUCacheCleanRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
 	PVR_UNREFERENCED_PARAMETER(pvVirtStart);
 	PVR_UNREFERENCED_PARAMETER(pvVirtEnd);
 
-	dev = psDevNode->psDevConfig->pvOSDevice;
+	dev = pvr_cache_dev(psDevNode);
+	if (!dev)
+		return;
 
 	dma_sync_single_for_device(dev, sCPUPhysStart.uiAddr, sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr, DMA_TO_DEVICE);
 }
@@ -220,7 +255,9 @@ void OSCPUCacheInvalidateRangeKM(PVRSRV_DEVICE_NODE *psDevNode,
 	PVR_UNREFERENCED_PARAMETER(pvVirtStart);
 	PVR_UNREFERENCED_PARAMETER(pvVirtEnd);
 
-	dev = psDevNode->psDevConfig->pvOSDevice;
+	dev = pvr_cache_dev(psDevNode);
+	if (!dev)
+		return;
 
 	dma_sync_single_for_cpu(dev, sCPUPhysStart.uiAddr, sCPUPhysEnd.uiAddr - sCPUPhysStart.uiAddr, DMA_FROM_DEVICE);
 }
