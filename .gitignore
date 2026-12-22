@@ -7,3 +7,6 @@
 modules.order
 Module.symvers
 *.a
+*.d
+.*.d
+*.o.d
