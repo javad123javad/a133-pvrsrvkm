@@ -431,11 +431,13 @@ pvr_sync_rollback_fence_data(PVRSRV_FENCE fence_to_rollback,
 		return PVRSRV_ERROR_INVALID_PARAMS;
 	}
 
+	/*
+	 * The sync file holds the only reference: pvr_sync_create_fence()
+	 * dropped its own. Releasing the file releases the fence.
+	 */
 	fput(sync_file->file);
 
 	put_unused_fd(fence_to_rollback);
-
-	pvr_fence_destroy(pvr_fence);
 
 	return PVRSRV_OK;
 }
